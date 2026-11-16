@@ -1,6 +1,6 @@
 # Pipeline
 
-This document explains how `any4hdmi` converts source motion datasets into the unified `qpos` format, how the viewer and filter load them, and how the MJCF is resolved.
+This document explains how `any4hdmi` converts source motion datasets into the unified `qpos` format, how the viewer loads them, and how the MJCF is resolved.
 
 For the final on-disk dataset format, including `manifest.json` and motion `.npz`, see [`dataset_format.md`](./dataset_format.md).
 For runtime dataset loading and FK cache behavior, see [`dataset.md`](./dataset.md).
@@ -40,8 +40,8 @@ any4hdmi/
 
 G1 MJCF XML and their referenced STL meshes are bundled under
 `src/any4hdmi/assets/g1/`, including source provenance and upstream license notes.
-Model resolution is local-only: it never calls Hugging Face to check or download
-model files. Other models must be provided as local XML files with their assets.
+Custom models can use a local XML path with its assets or a Hugging Face model
+repository reference.
 
 Default MJCF reference:
 
@@ -52,14 +52,15 @@ Default MJCF reference:
 This legacy reference identifies the bundled G1 model; it does not trigger a
 download. The bundled snapshot is pinned to
 `dfa690ab283816a180f66ce892541ad99bf81d7d`; that exact revision is also accepted.
-Other repositories, revisions, or unbundled model files require a local XML path.
+`mjhub` downloads and caches the model repository snapshot for other repositories,
+revisions, or unbundled model files.
 
 ## Unified Motion Format
 
 Each converted dataset root contains a `manifest.json` with dataset-level information:
 
 - dataset name
-- MJCF model reference (bundled G1 identifier or local XML path)
+- MJCF model reference (Hugging Face model URI or local XML path)
 - timestep
 - qpos dimension
 - qpos names
@@ -104,7 +105,7 @@ Default conversion settings:
 
 Pipeline:
 
-1. Resolve the model identifier to bundled local XML and mesh assets.
+1. Resolve the model identifier to bundled or cached XML and mesh assets.
 2. Read each CSV into `float32`.
 3. Slice frames with `start/end/stride`.
 4. Reorder root quaternion from `xyzw` to MuJoCo `wxyz`.
@@ -133,7 +134,7 @@ Default conversion settings:
 
 Pipeline:
 
-1. Resolve the model identifier to bundled local XML and mesh assets.
+1. Resolve the model identifier to bundled or cached XML and mesh assets.
 2. Read each CSV into `float32`.
 3. Parse source columns by header name.
 4. Convert root translation from centimeters to meters.
@@ -216,14 +217,14 @@ uv run any4hdmi-view --motion output/sonic/motions/220705/Sideway_Walk_Right_001
 Viewer steps:
 
 1. Find the nearest dataset `manifest.json`.
-2. Resolve the model reference to bundled G1 assets or a local XML path.
+2. Resolve the model reference to a bundled, cached, or user-supplied XML path.
 3. Load the referenced MJCF.
 4. Inject viewer-only XML for:
    - skybox
    - checker groundplane material
    - ground light
    - floor plane
-5. Build a temporary MJCF next to the local source XML so relative mesh paths still work.
+5. Compile the augmented XML in memory at its original path so relative mesh paths still work.
 6. Load the motion `qpos`.
 7. For each frame:
    - assign `data.qpos[:]`
@@ -284,17 +285,13 @@ Replay a motion:
 uv run any4hdmi-view --motion output/lafan/motions/dance1_subject2.npz
 ```
 
-Filter a converted dataset with FK checks:
-
-```bash
-uv run any4hdmi-filter-dataset \
-  --input-root output/sonic \
-  --output-root output/sonic_filtered
-```
+Flat-ground motion filtering is maintained outside this package in
+`/mnt/any4hdmi_filter` and has been validated on converted bones-seed data.
+See that project's `README.zh-CN.md` for usage. Its exported `accepted.txt` can be
+passed to the dataset loader's `filenames_path` argument; source motions stay unchanged.
 
 ## Notes
 
 - Converted `qpos` is saved as `float32`.
 - Viewer loads motion as `float32` and assigns it into MuJoCo runtime state per frame.
 - Existing local-path manifests remain supported; no reconversion is needed if the XML and its assets are available.
-- The dataset filter reconstructs `qvel` from adjacent `qpos` frames and runs FK with `mujoco_warp` when available, otherwise it falls back to CPU MuJoCo.

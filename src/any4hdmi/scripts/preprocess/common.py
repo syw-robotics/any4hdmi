@@ -43,17 +43,17 @@ def add_hf_mjcf_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--mjcf-repo",
         default=DEFAULT_MJCF_REPO_ID,
-        help="Bundled model repository identifier; no model assets are downloaded.",
+        help="Hugging Face model repository (the default G1 model is bundled).",
     )
     parser.add_argument(
         "--mjcf-path",
         default=DEFAULT_MJCF_PATH,
-        help="Bundled XML filename within --mjcf-repo.",
+        help="Path to the MJCF XML within --mjcf-repo.",
     )
     parser.add_argument(
         "--mjcf-revision",
         default=DEFAULT_MJCF_REVISION,
-        help="Bundled model revision identifier (main or the bundled snapshot commit).",
+        help="Model repository branch, tag, or commit.",
     )
 
 

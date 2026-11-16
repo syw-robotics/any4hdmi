@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 
@@ -10,7 +9,6 @@ from tqdm import tqdm
 from any4hdmi.core.format import MOTIONS_SUBDIR, find_dataset_root, load_manifest, load_motion, save_motion
 from any4hdmi.core.grounding import DEFAULT_FOOT_BODIES, correct_foot_penetration
 from any4hdmi.core.model import load_model
-from any4hdmi.dataset.loading import resolve_input_paths
 
 
 def correct_dataset(
@@ -88,27 +86,3 @@ def correct_dataset(
     # Publish the manifest last so an interrupted output is not a valid dataset.
     (output_root / "manifest.json").write_text(json.dumps(payload, indent=2) + "\n")
     return report_path
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Correct whole-robot ground penetration on flat ground by lifting root Z; export a new dataset.")
-    parser.add_argument("--motion", required=True, help="Dataset root, motion subdirectory, or .npz; also accepts hf:// dataset references.")
-    parser.add_argument("--output-root", required=True, help="New dataset directory outside the source dataset; must not exist.")
-    parser.add_argument("--foot-bodies", nargs="+", default=DEFAULT_FOOT_BODIES, help="Foot bodies for per-foot diagnostics (default: G1 ankle-roll links). Correction always checks the whole robot.")
-    parser.add_argument("--ground-z", type=float, default=0.0, help="Horizontal floor world Z in metres (default: 0).")
-    parser.add_argument("--clearance", type=float, default=.001, help="Nonnegative clearance for every robot surface in metres (default: .001).")
-    parser.add_argument("--max-correction-speed", type=float, default=.2, help="Positive limit on added root Z change in m/s (default: .2); uses offline anticipation.")
-    args = parser.parse_args()
-    source = resolve_input_paths(Path.cwd(), args.motion)[0]
-    report_path = correct_dataset(
-        source, Path(args.output_root), foot_bodies=tuple(args.foot_bodies),
-        ground_z=args.ground_z, clearance=args.clearance,
-        max_correction_speed=args.max_correction_speed,
-    )
-    summary = json.loads(report_path.read_text())["summary"]
-    print(f"Penetrating frames: {summary['before']['penetrating_frames']} -> {summary['after']['penetrating_frames']}; max lift: {summary['max_lift_m']:.4f} m")
-    print(f"Report: {report_path}")
-
-
-if __name__ == "__main__":
-    main()

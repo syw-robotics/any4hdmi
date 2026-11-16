@@ -5,6 +5,7 @@ import io
 import mujoco
 import trimesh
 from mjviser import ViserMujocoScene
+from scipy.spatial import QhullError
 
 
 def create_motion_scene(server, model: mujoco.MjModel):
@@ -25,26 +26,42 @@ def create_motion_scene(server, model: mujoco.MjModel):
     scene.appearance_revision = 0
     scene.visual_opacity = .45
     has_visual = bool(visual.any())
+    hull_group = 0 if has_visual else 1
+    hull_scenes: dict[bytes, trimesh.Scene] = {}
     scene.geom_groups_visible = [has_visual, not has_visual and bool(collision.any()), True, False, False, False]
     scene._sync_visibilities()
 
     with server.gui.add_folder("Robot"):
         visual_checkbox = server.gui.add_checkbox("Visual", initial_value=scene.geom_groups_visible[0])
         collision_checkbox = server.gui.add_checkbox("Collision", initial_value=scene.geom_groups_visible[1])
-        appearance = server.gui.add_dropdown("Appearance", ("Ghost", "Texture"), initial_value="Ghost")
+        appearance = server.gui.add_dropdown("Appearance", ("Ghost", "Texture", "Convex hull"), initial_value="Ghost")
         color = server.gui.add_rgb("Ghost color", initial_value=(38, 166, 255))
         opacity = server.gui.add_slider("Ghost opacity", min=.05, max=1., step=.05, initial_value=.45)
 
     def apply_appearance():
-        ghost = appearance.value == "Ghost"
-        scene.visual_opacity = float(opacity.value) if ghost else 1.
-        color.disabled = opacity.disabled = not ghost
+        textured = appearance.value == "Texture"
+        scene.visual_opacity = 1. if textured else float(opacity.value)
+        color.disabled = opacity.disabled = textured
         for group, handle, original in originals:
-            if group == 0 and not ghost:
+            if group == 0 and textured:
                 handle.glb_data = original
                 continue
-            rgba = (*color.value, round(255 * scene.visual_opacity)) if group == 0 else (40, 200, 90, 120)
-            meshes = trimesh.load(io.BytesIO(original), file_type="glb", force="scene")
+            use_hull = appearance.value == "Convex hull" and group == hull_group
+            if use_hull and original in hull_scenes:
+                meshes = hull_scenes[original]
+            else:
+                meshes = trimesh.load(io.BytesIO(original), file_type="glb", force="scene")
+                if use_hull:
+                    # Keep each mesh in its link's local frame. Flat meshes keep their surface.
+                    for name, mesh in meshes.geometry.items():
+                        try:
+                            hull = mesh.convex_hull
+                        except (QhullError, ZeroDivisionError):
+                            continue
+                        if hull.is_watertight and hull.volume > 0:
+                            meshes.geometry[name] = hull
+                    hull_scenes[original] = meshes
+            rgba = (*color.value, round(255 * scene.visual_opacity)) if group == 0 or use_hull else (40, 200, 90, 120)
             for mesh in meshes.geometry.values():
                 material = trimesh.visual.material.PBRMaterial(
                     baseColorFactor=rgba, alphaMode="BLEND", doubleSided=True,

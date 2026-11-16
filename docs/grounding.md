@@ -1,48 +1,10 @@
-# Ground Penetration Correction
+# Ground penetration correction
 
-[Back to README](../README.md) · [Viewer and comparison](viewer.md)
+Run the optional G1 optimizer with `ground` enabled. Set `self_collision` to false for ground-only correction. The floor height is in metres and its clearance is in millimetres.
 
-Export a new dataset with every robot surface above a horizontal floor:
+See the [FRAX workflow](repair.md) for installation, commands and configuration.
 
-```bash
-uv run any4hdmi-ground \
-  --motion output/lafan \
-  --output-root output/lafan_grounded
-uv run any4hdmi-view --motion output/lafan_grounded
-```
-
-`--motion` accepts a dataset root, a directory under its motion directory, or one
-motion `.npz`; `hf://` dataset references are also supported. A file processes only
-that clip. Relative motion paths are preserved in the output. The output directory
-must be new and outside the source dataset. Source motions are preserved.
-
-The command uses the manifest's MJCF and timestep. At every frame it measures
-the lowest point across the floating-base robot's visual **and** collision
-geometry. Knees, hands, pelvis, torso and head can determine the lift when they
-are below the feet. World geometry and unrelated scene bodies are excluded.
-The model must have exactly one floating-base free joint. `--foot-bodies` selects
-feet for the per-foot diagnostics (default: G1 ankle-roll links); it does not
-restrict which robot geometry is corrected.
-
-Only root Z changes. Joint angles, root orientation, XY trajectory, frame count,
-and timestep stay unchanged. Corrections lift the body; they never pull airborne
-feet down to the floor. `--ground-z` defaults to `0` metres, and `--clearance` to
-`0.001` metres. `--max-correction-speed` defaults to `0.2` m/s and limits changes in
-the **added height**, not the original motion's vertical speed. Offline forward
-and backward passes spread correction changes before/after penetration while
-keeping every frame above its required clearance (within `1e-6` m).
-
-`grounding_report.json` contains per-motion and aggregate penetration counts and
-depths across the whole robot, per-body and per-foot minimum heights, and per-motion
-lift/speed/vertical acceleration diagnostics. `body_names` gives the order of
-`min_body_z_m`; settings record `scope: whole_robot`. Review clips with large lifts:
-moving the whole body can leave the other support foot floating. The rate limit
-does not guarantee smooth acceleration.
-This operation addresses robot/floor penetration on flat ground; it does not solve
-foot sliding, self collisions, or terrain contact. It does not change runtime
-full/windowed dataset loading; FK caches are built from the exported motions.
-
-## 实现记录与后续计划（2026-11-05）
+## 历史记录（2026-11-05，原 Ground 工具）
 
 ### 当前方法
 

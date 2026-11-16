@@ -22,7 +22,7 @@ def ground_link_distances(model: mujoco.MjModel, data: mujoco.MjData, floor_id: 
         body = int(model.geom_bodyid[geom])
         if body == 0 or (feet_only and body not in feet):
             continue
-        if model.geom_type[geom] in (mujoco.mjtGeom.mjGEOM_PLANE, mujoco.mjtGeom.mjGEOM_HFIELD):
+        if int(model.geom_type[geom]) in (mujoco.mjtGeom.mjGEOM_PLANE, mujoco.mjtGeom.mjGEOM_HFIELD):
             continue
         # Include visual surfaces so mesh penetration is visible even when the
         # model's smaller collision primitives do not yet touch the ground.

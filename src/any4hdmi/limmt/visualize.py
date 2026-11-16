@@ -8,6 +8,7 @@ import numpy as np
 import tyro
 
 from any4hdmi.core.format import load_manifest, load_motion
+from any4hdmi.core.model import load_model
 from any4hdmi.limmt.common import (
     project_embeddings_root,
     project_pass_root,
@@ -160,7 +161,6 @@ def _run_interactive_viewer(
 ) -> None:
     import mujoco
     import viser
-    from mjhub import temp_mjcf_with_floor
     from mjviser import ViserMujocoScene
 
     motion_names, embeddings, _ = _load_embeddings(embeddings_path)
@@ -176,8 +176,7 @@ def _run_interactive_viewer(
 
     input_root = _resolve_pass_dataset_root(project_root, args.pass_dataset_name)
     manifest = load_manifest(input_root)
-    with temp_mjcf_with_floor(manifest.mjcf_path) as viewer_mjcf_path:
-        model = mujoco.MjModel.from_xml_path(str(viewer_mjcf_path))
+    model = load_model(manifest.mjcf_path, with_floor=True)
     data = mujoco.MjData(model)
     server = viser.ViserServer(host=args.host, port=args.port, label="any4hdmi-limmt-visualize")
     scene = ViserMujocoScene(server, model, num_envs=1)

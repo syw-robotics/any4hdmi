@@ -1,0 +1,38 @@
+{
+  "contacts": {
+    "self_collision": true,
+    "self_margin_mm": 10.0,
+    "ground": true,
+    "ground_z_m": 0.0,
+    "ground_margin_mm": 0.3
+  },
+  "joint_limits": {
+    "joint_limit_margin_rad": 0.01,
+    "max_joint_speed_rad_s": null,
+    "max_joint_acceleration_rad_s2": 600.0
+  },
+  "windows": {
+    "verification_fps": 50.0,
+    "transition_seconds": 0.3,
+    "ik_block_stride_seconds": 0.15,
+    "refinement_padding_seconds": 0.25
+  },
+  "corrections": {
+    "max_root_change_m": 0.25,
+    "max_joint_change_rad": 1.3,
+    "max_support_drift_m": 0.02,
+    "max_correction_speed": 2.0,
+    "max_correction_acceleration": 30.0,
+    "correction_acceptance_scale": 4.0,
+    "correction_acceleration_acceptance_scale": 8.0,
+    "collision_seed_levels": 3
+  },
+  "window_solver": {
+    "max_joint_change_rad": 1.0,
+    "max_root_change_m": 0.15,
+    "max_support_drift_m": 0.005,
+    "correction_acceptance_scale": 1.45,
+    "correction_acceleration_acceptance_scale": 1.8,
+    "collision_seed_levels": 0
+  }
+}

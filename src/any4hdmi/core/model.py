@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from xml.etree import ElementTree
 
 import mujoco
 import numpy as np
+from mjhub.scene import inject_floor_scene_xml
 
 
 G1_JOINT_ORDER = [
@@ -39,12 +41,23 @@ G1_JOINT_ORDER = [
 ]
 
 
-def load_model(mjcf_path: str | Path) -> mujoco.MjModel:
+def load_model(mjcf_path: str | Path, *, with_floor: bool = False) -> mujoco.MjModel:
     # Keep Hugging Face snapshot symlinks intact so MuJoCo resolves relative
     # mesh/asset paths against the snapshot directory instead of the blob store.
     mjcf_path = Path(mjcf_path).expanduser().absolute()
     if not mjcf_path.is_file():
         raise FileNotFoundError(f"MJCF not found: {mjcf_path}")
+    if with_floor:
+        root = ElementTree.parse(mjcf_path).getroot()
+        if root.find("worldbody/geom[@type='plane']") is None:
+            # mjhub inserts the scene into explicit asset and worldbody blocks.
+            for tag in ("asset", "worldbody"):
+                if root.find(tag) is None:
+                    ElementTree.SubElement(root, tag)
+            xml = ElementTree.tostring(root, encoding="unicode", short_empty_elements=False)
+            # Overlay only the root XML. Relative includes and meshes still load from disk.
+            assets = {str(mjcf_path): inject_floor_scene_xml(xml).encode("utf-8")}
+            return mujoco.MjModel.from_xml_path(str(mjcf_path), assets=assets)
     return mujoco.MjModel.from_xml_path(str(mjcf_path))
 
 

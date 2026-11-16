@@ -10,6 +10,7 @@ import time
 from typing import Any, Iterable, Sequence
 
 from any4hdmi.core.format import load_manifest, load_motion
+from any4hdmi.core.model import load_model
 from any4hdmi.limmt.common import project_pass_root, resolve_project_root, write_json
 
 
@@ -211,7 +212,6 @@ def run_score_browser(
 
     import mujoco
     import viser
-    from mjhub import temp_mjcf_with_floor
     from mjviser import ViserMujocoScene
 
     output_dir = project_root / visualizations_folder
@@ -229,8 +229,7 @@ def run_score_browser(
     score_by_name = _score_map_from_rows(load_score_rows(project_root / "scores.json"))
     input_root = _resolve_pass_dataset_root(project_root, pass_dataset_name)
     manifest = load_manifest(input_root)
-    with temp_mjcf_with_floor(manifest.mjcf_path) as viewer_mjcf_path:
-        model = mujoco.MjModel.from_xml_path(str(viewer_mjcf_path))
+    model = load_model(manifest.mjcf_path, with_floor=True)
     data = mujoco.MjData(model)
 
     server = viser.ViserServer(host=host, port=port, label="any4hdmi-limmt-score-browser")

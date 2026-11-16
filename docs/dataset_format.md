@@ -88,8 +88,9 @@ Example:
 
 Current converter output uses the G1 `hf://...` identifier shown above for
 portability. The runtime resolves it to bundled local assets without contacting
-Hugging Face. The `main` identifier and exact bundled snapshot revision are
-supported; other remote models or revisions must be supplied as local XML paths.
+Hugging Face when the reference uses `main` or the exact bundled revision.
+For other `hf://<namespace>/<repo>[@revision]/<path>` references, `mjhub` resolves
+the XML and its assets from the Hugging Face model repository snapshot.
 Relative local XML paths are resolved against the dataset root. Keep each custom
 model's mesh/include files at the relative locations expected by its XML.
 
@@ -138,7 +139,7 @@ In all three cases:
 ### Converter Code Organization
 
 Source-specific parsing, coordinate/rotation conversion, joint mapping, and segment
-handling stay in each converter module. Shared CSV CLI arguments, bundled model
+handling stay in each converter module. Shared CSV CLI arguments, Hugging Face
 MJCF arguments, output directory resolution, model loading notices, and frame
 slicing live in `src/any4hdmi/scripts/preprocess/common.py`.
 
@@ -149,7 +150,7 @@ with the same source schema can reuse an existing converter.
 
 ## Compatibility Notes
 
-- Viewer and filtering code should rely on `manifest.json` plus motion `.npz`.
+- Viewer and dataset loading code should rely on `manifest.json` plus motion `.npz`.
 - Dataset-global timing should live in `manifest.json -> timestep`.
 - Older manifests that stored a local string path for `mjcf` are still readable, but they are compatibility input, not the preferred emitted format.
 - New manifests should use `format_version = 2` and the `hf://...` MJCF string shown above.

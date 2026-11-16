@@ -6,17 +6,31 @@ Supports LAFAN, SONIC, and 100STYLE conversion, with local or Hugging Face datas
 Each dataset contains a `manifest.json` (model reference, timestep, and joint schema)
 and one `motions/**/*.npz` per clip storing `qpos`. G1 MJCF models and meshes are
 bundled in [`src/any4hdmi/assets/g1/`](src/any4hdmi/assets/g1/) and loaded locally.
-Model loading does not check Hugging Face or download assets. Existing G1
-`hf://elijahgalahad/g1_xmls...` model references resolve to these bundled files;
-custom models must use a local XML path with their mesh assets.
+Existing G1 references to the bundled snapshot work offline. For another model,
+set the manifest's `mjcf` to a local XML path or to
+`hf://<namespace>/<repo>@<revision>/<path>.xml`. For remote models, `mjhub`
+downloads and caches the repository snapshot, including its meshes.
 
 ## Install
 
-Requires Python 3.10+ and `uv`. From the repository root:
+The standalone uv environment uses Python 3.14. The base package also supports installation in existing Python 3.10+ training environments. From the repository root:
 
 ```bash
 uv sync
 ```
+
+To install into an existing environment, activate it and run:
+
+```bash
+uv pip install -e /path/to/any4hdmi
+```
+
+This uses the package dependency declarations rather than `uv.lock`, allowing
+compatible installed packages, including PyTorch, to be reused. Install the
+PyTorch build appropriate for the target environment first (CPU or its CUDA
+version). Triton and cuDNN are dependencies of CUDA PyTorch builds, not direct
+dependencies of any4hdmi. Avoid `uv sync` in an existing training environment:
+it synchronizes packages to this repository's lockfile.
 
 ## Find a feature
 
@@ -24,10 +38,7 @@ uv sync
 | --- | --- | --- |
 | Convert source datasets | `any4hdmi-convert-{lafan,sonic,axellwppr}` | [Conversion pipeline](docs/pipeline.md) |
 | Play, trim, compare, and inspect motions | `any4hdmi-view` | [Viewer](docs/viewer.md) |
-| Screen motions and export a whitelist | `any4hdmi-select` | [Interactive selection](docs/selection.md) |
-| Repair ground penetration and self collision | `any4hdmi-repair` or the viewer's Repair panel | [Motion repair](docs/repair.md) |
-| Correct foot penetration | `any4hdmi-ground` | [Grounding](docs/grounding.md) |
-| Filter a dataset by motion checks | `any4hdmi-filter-dataset` | [Filtering](docs/pipeline.md#typical-commands) |
+| Optimize existing G1 motion datasets | `uv run any4hdmi-frax` | [FRAX workflow](docs/repair.md) |
 | Load motions for training | `load_any4hdmi_dataset()` | [Dataset runtime](docs/dataset.md) |
 | Score quality, train HME, and explore embeddings | `any4hdmi-limmt-*` | [LIMMT](src/any4hdmi/limmt/README.md) |
 | Publish to Hugging Face | `any4hdmi-upload` | [Publishing](#publish-a-dataset) |
@@ -70,56 +81,32 @@ uv run any4hdmi-convert-axellwppr \
 
 See the [conversion guide](docs/pipeline.md) for source downloads and examples.
 
-### Select motions
+### Optimize G1 motion datasets
+
+Install the optional FRAX package once from the repository root.
 
 ```bash
-uv run any4hdmi-select \
-  --input-path output/lafan \
-  --project-path output/lafan_selection
+uv pip install -e . -e ./src/any4hdmi_frax
 ```
-
-Open the printed URL (default: `http://127.0.0.1:8081`), batch filter the dataset,
-review decisions, and export a whitelist. The project stores rules, cached
-features, and review state separately from the source.
-See [interactive selection](docs/selection.md) for the workflow and loader integration.
-
-### Repair motions
 
 ```bash
-# Inspect without writing a dataset.
-uv run any4hdmi-repair --motion output/lafan --dry-run
-
-# Repair and export to a new dataset.
-uv run any4hdmi-repair \
-  --motion output/lafan \
-  --output-root output/lafan_repaired
+uv run any4hdmi-frax repair <path-to>/any4hdmi-g1-lafan output/lafan_frax_repaired --config configs/frax_repair.json
+uv run any4hdmi-view --motion output/lafan_frax_repaired --check-config configs/frax_repair.json
 ```
 
-The viewer also exposes the same pipeline in its **Repair** panel.
-See [motion repair](docs/repair.md) for preview, acceptance criteria, and export policies.
-
-### Correct ground penetration
-
-```bash
-uv run any4hdmi-ground \
-  --motion output/lafan \
-  --output-root output/lafan_grounded
-```
-
-Correct penetration by adjusting root height and export to a new dataset.
-See [grounding](docs/grounding.md) for floor height and correction limits.
+FRAX `repair` checks the target MJCF at frames, quarter intervals and training samples
+(default 50 Hz), requires 10 mm self-clearance by default, enforces joint limit margins
+and bounds joint speed and acceleration. It writes per-clip timings and support drift to
+`repair_report.json`. See the
+[repair settings and Python API](docs/repair.md).
 
 ### Filter a dataset
 
-```bash
-uv run any4hdmi-filter-dataset \
-  --input-root output/lafan \
-  --output-root output/lafan_filtered
-```
-
-Apply FK-based motion checks and copy kept clips to the output dataset.
-Add `--dry-run` to emit a report without copying motions.
-See the [conversion pipeline](docs/pipeline.md#typical-commands) for more examples.
+Flat-ground motion filtering is maintained separately in `/mnt/any4hdmi_filter`
+and has been validated on bones-seed converted to the any4hdmi format.
+It is currently outside this package; see that project's `README.zh-CN.md` for usage.
+Pass its exported `accepted.txt` to `load_any4hdmi_dataset(..., filenames_path=...)`
+to load the accepted motions from the original dataset.
 
 ### Load in Python
 
@@ -179,7 +166,6 @@ src/any4hdmi/
 ├── assets/g1/          # Bundled G1 XML, meshes, and source provenance
 ├── core/
 │   ├── repair/          # motion.py: solver; geometry.py: checks; dataset.py: batch sessions
-│   ├── selection/       # features.py: screening; project.py: cache, decisions, exports
 │   ├── editing.py      # Clip export
 │   ├── grounding.py    # Foot penetration correction
 │   ├── support.py      # Shared foot support inference
@@ -188,10 +174,7 @@ src/any4hdmi/
 ├── scripts/
 │   ├── preprocess/     # Source converters and shared conversion helpers
 │   ├── viewer/         # app.py: playback; comparison, contacts, issues, support
-│   ├── repair/         # cli.py: batch command; panel.py: viewer controls
-│   ├── select.py       # Interactive motion selection
 │   ├── ground.py       # Batch foot penetration correction
-│   ├── filter.py       # Dataset filtering
 │   └── upload.py       # Hugging Face publishing
 ├── dataset/            # Runtime loading, full/windowed storage, FK caches
 ├── fk/                 # Forward kinematics runners
@@ -199,11 +182,7 @@ src/any4hdmi/
 └── utils/              # Shared dataset, MJCF, and math helpers
 ```
 
-For example, start with [`core/repair/motion.py`](src/any4hdmi/core/repair/motion.py)
-to change the repair algorithm, or [`scripts/repair/panel.py`](src/any4hdmi/scripts/repair/panel.py)
-to change its viewer controls. Single-module features remain files until they
-need multiple modules. Regression tests live in [`tests/`](tests), named after
-the feature they cover.
+The optional [FRAX package](src/any4hdmi_frax) solves local trajectory repairs with ElastiQP.
 
 ## Documentation
 
@@ -211,7 +190,5 @@ the feature they cover.
 - [Conversion pipeline](docs/pipeline.md)
 - [Runtime loading](docs/dataset.md)
 - [Viewer: trimming, diagnostics, and comparison](docs/viewer.md)
-- [Ground penetration correction](docs/grounding.md)
-- [Motion repair: Viser and batch CLI](docs/repair.md)
-- [Interactive motion selection](docs/selection.md)
+- [FRAX trajectory optimization](docs/repair.md)
 - [LIMMT: quality scoring and embeddings](src/any4hdmi/limmt/README.md)

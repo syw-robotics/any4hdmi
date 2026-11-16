@@ -66,6 +66,16 @@ def differences(model, source, candidate):
     return delta
 
 
+def correction_violations(delta, bounds):
+    bad = np.zeros(len(delta), dtype=bool)
+    for order, (lo, hi) in enumerate(bounds, 1):
+        derivative = np.diff(delta, n=order, axis=0)
+        exceeds = ((derivative < lo) | (derivative > hi)).any(axis=1)
+        for shift in range(order + 1):
+            bad[shift:shift + len(exceeds)] |= exceeds
+    return bad
+
+
 def scan(geometry, qpos, cancel=None):
     depths = np.zeros((len(qpos), 3))
     for frame, pose in enumerate(qpos):
@@ -85,38 +95,51 @@ def metrics(depths, tolerance):
     return result
 
 
-def support_targets(geometry, source, timestep, cancel):
+def support_targets(geometry, source, timestep, cancel, *, foot_lifts=None):
     feet, samples = sole_samples(geometry.model)
     targets = {body: np.empty((len(source), len(points), 3)) for body, points in samples.items()}
     for frame, pose in enumerate(source):
         checkpoint(cancel)
-        geometry.forward(pose)
+        geometry.kinematics(pose)
         for body, points in samples.items():
             targets[body][frame] = points @ geometry.data.xmat[body].reshape(3, 3).T + geometry.data.xpos[body]
     anchors = []
+    body_lifts = {body: lift for root, lift in (foot_lifts or {}).items() for body in feet[root]}
     for body, points in samples.items():
+        lift = body_lifts.get(body)
+        height_offset = 0. if lift is None else lift[:, None]
         for i, point in enumerate(points):
             trajectory = targets[body][:, i]
             floor_points = trajectory[:, None].copy()
             floor_points[:, :, 2] -= geometry.settings.ground_z
-            mask = stable_support_mask(floor_points, timestep)
+            mask = stable_support_mask(floor_points, timestep, height_offset=height_offset)
             if mask.any():
+                if lift is not None:
+                    trajectory = trajectory.copy()
+                    trajectory[:, 2] += lift
                 anchors.append((body, point, trajectory, mask))
     # Availability means the expected feet have usable samples, not that a clip is planted.
     available = len(feet) == 2 and all(any(body in samples for body in group) for group in feet.values())
     return anchors, available
 
 
-def support_drift(geometry, candidate, anchors, cancel):
-    maximum = 0.
+def support_errors(geometry, candidate, anchors, cancel, start=0):
+    errors = np.zeros(len(candidate))
     for frame, pose in enumerate(candidate):
         checkpoint(cancel)
-        geometry.forward(pose)
+        ready = False
         for body, point, target, mask in anchors:
-            if mask[frame]:
+            if mask[start + frame]:
+                if not ready:
+                    geometry.kinematics(pose)
+                    ready = True
                 world = geometry.data.xpos[body] + geometry.data.xmat[body].reshape(3, 3) @ point
-                maximum = max(maximum, float(np.linalg.norm(world - target[frame])))
-    return maximum
+                errors[frame] = max(errors[frame], np.linalg.norm(world - target[start + frame]))
+    return errors
+
+
+def support_drift(geometry, candidate, anchors, cancel):
+    return float(support_errors(geometry, candidate, anchors, cancel).max(initial=0.))
 
 
 def temporal_matrix(length, dofs, frames, timestep):
@@ -129,6 +152,14 @@ def temporal_matrix(length, dofs, frames, timestep):
     weights[:3] = 4.
     weights[3:6] = 2.
     return sparse.kron(time, sparse.diags(weights), format='csr')
+
+
+def support_rows(geometry, anchors, frame):
+    """Support Jacobians and target displacements at the current MuJoCo pose."""
+    for body, point, target, mask in anchors:
+        if mask[frame]:
+            world = geometry.data.xpos[body] + geometry.data.xmat[body].reshape(3, 3) @ point
+            yield geometry.point_jacobian(world, body), target[frame] - world
 
 
 def linear_rows(geometry, candidate, frames, anchors, before, settings, cancel):
@@ -144,13 +175,9 @@ def linear_rows(geometry, candidate, frames, anchors, before, settings, cancel):
                 if distance < margin + .002:
                     rows.append(1000. * jac[geometry.dofs])
                     rhs.append(1000. * (margin - distance))
-        for body, point, reference, mask in anchors:
-            if not mask[frame]:
-                continue
-            world = geometry.data.xpos[body] + geometry.data.xmat[body].reshape(3, 3) @ point
-            jac = geometry.point_jacobian(world, body)[:, geometry.dofs]
-            rows.extend(200. * jac)
-            rhs.extend(200. * (reference[frame] - world))
+        for jac, error in support_rows(geometry, anchors, frame):
+            rows.extend(200. * jac[:, geometry.dofs])
+            rhs.extend(200. * error)
         blocks.append(sparse.csr_matrix(np.asarray(rows).reshape(-1, len(geometry.dofs))))
         targets.extend(rhs)
     return sparse.block_diag(blocks, format='csr'), np.asarray(targets)
@@ -223,7 +250,8 @@ def solve(geometry, source, before, anchors, timestep, settings, cancel):
     return candidate.astype(np.float32)
 
 
-def result_report(geometry, source, candidate, before, after, anchors, available, timestep, settings, cancel):
+def result_report(geometry, source, candidate, before, after, anchors, available, timestep, settings, cancel,
+                  *, correction_bounds=None):
     delta = differences(geometry.model, source, candidate)[:, geometry.dofs]
     speed = float(np.abs(np.diff(delta, axis=0)).max() / timestep) if len(delta) > 1 else 0.
     acceleration = float(np.abs(np.diff(delta, n=2, axis=0)).max() / timestep**2) if len(delta) > 2 else 0.
@@ -239,15 +267,22 @@ def result_report(geometry, source, candidate, before, after, anchors, available
         reasons.append('Support inference unavailable: expected both G1 feet with surface samples')
     if drift > settings.max_support_drift:
         reasons.append('Support drift exceeds limit')
-    if speed > settings.max_correction_speed or acceleration > settings.max_correction_acceleration:
+    if correction_bounds is None:
+        correction_too_rapid = speed > settings.max_correction_speed or acceleration > settings.max_correction_acceleration
+    else:
+        correction_too_rapid = correction_violations(delta, correction_bounds).any()
+    if correction_too_rapid:
         reasons.append('Correction changes too rapidly')
-    if np.abs(delta[:, :3]).max() > settings.max_root_change + 1e-5 or np.abs(delta[:, 3:]).max() > settings.max_joint_change + 1e-5:
+    root_axis_change = float(abs(delta[:, :3]).max())
+    angular_change = float(abs(delta[:, 3:]).max())
+    if root_axis_change > settings.max_root_change + 1e-5 or angular_change > settings.max_joint_change + 1e-5:
         reasons.append('Pose change exceeds limit')
     outcome = 'needs_review' if reasons else 'passed' if changed else 'unchanged'
     return dict(outcome=outcome, reasons=reasons, frames=len(source), settings=asdict(settings),
                 before=metrics(before, settings.tolerance), after=metrics(after, settings.tolerance),
                 support_available=available, support_drift_m=drift,
                 root_change_m=float(np.linalg.norm(delta[:, :3], axis=1).max()),
+                root_axis_change_max_m=root_axis_change, angular_change_max_rad=angular_change,
                 joint_change_max=float(np.abs(delta[:, 6:]).max()) if delta.shape[1] > 6 else 0.,
                 correction_speed_max=speed, correction_acceleration_max=acceleration)
 

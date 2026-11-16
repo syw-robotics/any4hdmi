@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import mujoco
+from mjhub import resolve_mjcf_reference
 
 DEFAULT_BASE_JOINT_NAME = "floating_base_joint"
 DEFAULT_MJCF_REPO_ID = "elijahgalahad/g1_xmls"
@@ -26,21 +27,21 @@ def resolve_mjcf_path(mjcf: MjcfInput, *, dataset_root: str | Path | None = None
     normalized = normalize_mjcf_reference(mjcf, dataset_root=dataset_root)
     if isinstance(normalized, Path):
         return normalized
-    # Existing manifests use these references as stable model identifiers.
-    prefixes = (
-        f"hf://{DEFAULT_MJCF_REPO_ID}/",
-        f"hf://{DEFAULT_MJCF_REPO_ID}@{DEFAULT_MJCF_REVISION}/",
-        f"hf://{DEFAULT_MJCF_REPO_ID}@{BUNDLED_MJCF_REVISION}/",
-    )
-    for prefix in prefixes:
-        if normalized.startswith(prefix):
-            path = (BUNDLED_MJCF_DIR / normalized[len(prefix):]).resolve()
-            if path.parent == BUNDLED_MJCF_DIR and path.suffix == ".xml" and path.is_file():
-                return path
-    raise FileNotFoundError(
-        f"Model assets are local-only. No bundled model matches {normalized!r}; "
-        "provide a local XML path with its mesh assets."
-    )
+    parts = normalized.removeprefix("hf://").split("/", 2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(f"Expected hf://<namespace>/<repo>[@revision]/<path>, got {normalized!r}")
+    namespace, repo_revision, filename = parts
+    path = Path(filename)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"MJCF path must stay within the model repository: {filename!r}")
+
+    # Legacy G1 manifests use main as an identifier for the bundled snapshot.
+    repo, _, revision = repo_revision.partition("@")
+    if f"{namespace}/{repo}" == DEFAULT_MJCF_REPO_ID and revision in ("", DEFAULT_MJCF_REVISION, BUNDLED_MJCF_REVISION):
+        bundled = BUNDLED_MJCF_DIR / path
+        if path.parent == Path(".") and path.suffix == ".xml" and bundled.is_file():
+            return bundled
+    return resolve_mjcf_reference(normalized)
 
 
 def normalize_mjcf_reference(
@@ -64,7 +65,7 @@ def qpos_names_from_model(
     names: list[str] = []
     for joint_id in range(model.njnt):
         joint_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
-        joint_type = model.jnt_type[joint_id]
+        joint_type = int(model.jnt_type[joint_id])
         if joint_type == mujoco.mjtJoint.mjJNT_FREE:
             if joint_name == base_joint_name:
                 names.extend(

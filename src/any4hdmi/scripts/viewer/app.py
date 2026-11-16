@@ -8,16 +8,18 @@ from pathlib import Path
 from threading import RLock
 
 import mujoco
-from mjhub import temp_mjcf_with_floor
 
 from any4hdmi.core.editing import export_motion_clip
 from any4hdmi.core.format import MOTIONS_SUBDIR, find_dataset_root, load_manifest, load_motion
+from any4hdmi.core.model import load_model
+from any4hdmi.core.motion_config import MotionCheckConfig
+from any4hdmi.core.repair.g1 import prepare_g1_checks
 from any4hdmi.dataset.loading import resolve_input_paths
 from any4hdmi.scripts.viewer.scene import create_motion_scene as _create_motion_scene
 from any4hdmi.scripts.viewer.contacts import ContactHighlights
 from any4hdmi.scripts.viewer.comparison import ComparisonView
 from any4hdmi.scripts.viewer.issues import IssueNavigator
-from any4hdmi.scripts.repair.panel import RepairPanel
+from any4hdmi.utils.mjcf import qpos_names_from_model
 
 
 def _parse_args() -> argparse.Namespace:
@@ -49,6 +51,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--loop", action="store_true", help="Loop playback.")
     parser.add_argument("--port", type=int, default=8080, help="mjviser server port.")
     parser.add_argument("--compare", default=None, help="Original dataset root or motion .npz; grounded datasets auto-discover their original through the manifest.")
+    parser.add_argument("--check-config", type=Path, help="G1 motion check configuration. FRAX outputs default to their recorded checks.")
     return parser.parse_args()
 
 
@@ -99,6 +102,7 @@ def _run_mjviser(
     loop: bool,
     port: int,
     compare: Path | None = None,
+    checks=None,
 ) -> None:
     try:
         import viser
@@ -110,11 +114,27 @@ def _run_mjviser(
 
     motion_by_label = dict(motions)
     labels = list(motion_by_label)
+
+    def load_clip(label):
+        qpos = load_motion(motion_by_label[label])
+        if qpos.shape[1] != model.nq:
+            raise ValueError(f"Motion qpos width {qpos.shape[1]} does not match model.nq={model.nq}")
+        frame_indices = _iter_frame_indices(len(qpos), start, end, stride)
+        if not frame_indices:
+            raise ValueError("No frames selected. Check --start/--end/--stride.")
+        return qpos, frame_indices
+
+    initial_clip = load_clip(initial_label)
     server = viser.ViserServer(port=port, label="any4hdmi-view")
     server.gui.configure_theme(control_width="large")
     scene = _create_motion_scene(server, model)
     scene.camera_tracking_enabled = True
     scene.create_scene_gui()
+    dropdown = getattr(scene, "_camera_dropdown", None)
+    if dropdown is not None:
+        # Tracking resets the preset when this handle is present.
+        scene._camera_dropdown = None
+        dropdown.remove()
     contact_highlights = ContactHighlights(server, model, data, scene)
     comparison = ComparisonView(server, model, scene, contact_highlights, compare)
 
@@ -125,10 +145,8 @@ def _run_mjviser(
         "playback_bounds": (0, 0),
         "playing": True,
         "cursor": 0,
-        "pending_seek": None,
         "pending_source_seek": None,
         "next_time": time.monotonic(),
-        "speed": 1.0,
     }
     state_lock = RLock()
 
@@ -141,10 +159,9 @@ def _run_mjviser(
 
     def seek_source(frame: int) -> None:
         state["pending_source_seek"] = frame
-        state["pending_seek"] = None
         state["playing"] = False
 
-    issues = IssueNavigator(server, model, contact_highlights, seek_source, synchronize=synchronized)
+    issues = IssueNavigator(server, model, contact_highlights, seek_source, checks=checks, synchronize=synchronized)
 
     with server.gui.add_folder("Motions", order=0):
         motion_dropdown = server.gui.add_dropdown("Motion", labels, initial_value=initial_label, order=0)
@@ -171,50 +188,49 @@ def _run_mjviser(
         edit_status = server.gui.add_text("Edit status", initial_value="", disabled=True)
 
     def effective_frame_dt() -> float:
-        return frame_dt / max(float(state["speed"]), 1e-6)
+        return frame_dt / max(float(speed_slider.value), 1e-6)
 
     def update_indicator() -> None:
         status_indicator.value = "Playing" if state["playing"] else "Paused"
 
-    def apply_cursor(cursor: int, *, sync_slider: bool) -> None:
+    def apply_cursor(cursor: int) -> None:
         frame_indices = state["frame_indices"]
         cursor = max(0, min(cursor, len(frame_indices) - 1))
         state["cursor"] = cursor
-        source_frame.value = frame_indices[cursor]
-        _apply_qpos_frame(data, state["qpos"][frame_indices[cursor]])
+        frame = frame_indices[cursor]
+        source_frame.value = frame
+        _apply_qpos_frame(data, state["qpos"][frame])
         mujoco.mj_forward(model, data)
         with server.atomic():
             scene.update_from_mjdata(data)
-            contact_highlights.update(force=True, frame=frame_indices[cursor])
-            comparison.update(frame_indices[cursor])
-        issues.set_frame(frame_indices[cursor], *state["playback_bounds"])
-        if sync_slider:
-            frame_slider.value = cursor
+            contact_highlights.update(force=True, frame=frame)
+            comparison.update(frame)
+        issues.set_frame(frame, *state["playback_bounds"])
+        frame_slider.value = cursor
+
+    def set_timeline(indices: range, *, playing: bool):
+        state["frame_indices"] = list(indices)
+        state["playback_bounds"] = (indices.start, indices.stop - 1)
+        state["pending_source_seek"] = None
+        state["playing"] = playing
+        frame_slider.max = max(1, len(indices) - 1)
+        frame_slider.disabled = len(indices) == 1
+        apply_cursor(0)
+        update_indicator()
 
     @synchronized
-    def select_motion(label: str) -> None:
+    def select_motion(label: str, clip=None) -> None:
         if state["label"] == label:
             return
-        qpos = load_motion(motion_by_label[label])
-        if qpos.shape[1] != model.nq:
-            raise ValueError(f"Motion qpos width {qpos.shape[1]} does not match model.nq={model.nq}")
-        frame_indices = list(_iter_frame_indices(int(qpos.shape[0]), start, end, stride))
-        if not frame_indices:
-            raise ValueError("No frames selected. Check --start/--end/--stride.")
+        qpos, frame_indices = clip if clip is not None else load_clip(label)
 
         state["label"] = label
         motion_dropdown.label = f"Motion ({labels.index(label) + 1}/{len(labels)})"
         state["qpos"] = qpos
-        export_button.disabled = False
-        contact_highlights.load_motion(qpos, load_manifest(find_dataset_root(motion_by_label[label])).timestep)
+        timestep = load_manifest(find_dataset_root(motion_by_label[label])).timestep
+        contact_highlights.load_motion(qpos, timestep)
         comparison.load(motion_by_label[label], qpos)
-        issues.load(qpos, comparison.qpos)
-        state["frame_indices"] = frame_indices
-        state["playback_bounds"] = (frame_indices[0], min(end if end >= 0 else len(qpos), len(qpos)) - 1)
-        state["cursor"] = 0
-        state["playing"] = True
-        state["pending_seek"] = None
-        state["pending_source_seek"] = None
+        issues.load(qpos, comparison.qpos, timestep)
         state["next_time"] = time.monotonic()
         trim_end.max = len(qpos) - 1
         trim_start.max = len(qpos) - 1
@@ -222,11 +238,7 @@ def _run_mjviser(
         trim_end.value = frame_indices[-1]
         output_directory.value = str(Path("output/motion_edits") / Path(label).with_suffix(""))
         edit_status.value = "Select source frames; both endpoints are included."
-        frame_slider.max = max(1, len(frame_indices) - 1)
-        frame_slider.disabled = len(frame_indices) == 1
-        frame_slider.value = 0
-        update_indicator()
-        apply_cursor(0, sync_slider=False)
+        set_timeline(frame_indices, playing=True)
 
     def show_motion(label: str) -> None:
         if motion_dropdown.value != label:
@@ -242,15 +254,8 @@ def _run_mjviser(
         index = labels.index(str(motion_dropdown.value))
         show_motion(labels[(index + delta) % len(labels)])
 
-    @prev_button.on_click
-    @synchronized
-    def _(_) -> None:
-        shift_motion(-1)
-
-    @next_button.on_click
-    @synchronized
-    def _(_) -> None:
-        shift_motion(1)
+    prev_button.on_click(synchronized(lambda _: shift_motion(-1)))
+    next_button.on_click(synchronized(lambda _: shift_motion(1)))
 
     @synchronized
     def toggle_playback(_) -> None:
@@ -269,16 +274,15 @@ def _run_mjviser(
     @synchronized
     def _(event) -> None:
         # Programmatic playback updates have no client; only user seeks pause.
-        if event.client_id is None:
+        if event.client_id is None or not state["frame_indices"]:
             return
-        state["pending_seek"] = int(event.target.value)
-        state["playing"] = False
+        indices = state["frame_indices"]
+        seek_source(indices[max(0, min(int(event.target.value), len(indices) - 1))])
         update_indicator()
 
     @speed_slider.on_update
     @synchronized
     def _(_) -> None:
-        state["speed"] = float(speed_slider.value)
         if state["playing"]:
             state["next_time"] = time.monotonic()
 
@@ -306,15 +310,8 @@ def _run_mjviser(
         except ValueError as exc:
             edit_status.value = str(exc)
             return
-        state["frame_indices"] = list(range(first, last + 1, max(1, stride)))
-        state["playback_bounds"] = (first, last)
-        state["pending_seek"] = None
-        frame_slider.max = max(1, len(state["frame_indices"]) - 1)
-        frame_slider.disabled = len(state["frame_indices"]) == 1
-        apply_cursor(0, sync_slider=True)
-        state["playing"] = True
+        set_timeline(range(first, last + 1, max(1, stride)), playing=True)
         state["next_time"] = time.monotonic() + effective_frame_dt()
-        update_indicator()
         edit_status.value = f"Previewing frames {first}..{last} ({last - first + 1} source frames)."
 
     @reset_button.on_click
@@ -322,15 +319,7 @@ def _run_mjviser(
     def _(_) -> None:
         trim_start.value = 0
         trim_end.value = len(state["qpos"]) - 1
-        # Restore the full source timeline without changing the source motion.
-        state["frame_indices"] = list(range(0, len(state["qpos"]), max(1, stride)))
-        state["playback_bounds"] = (0, len(state["qpos"]) - 1)
-        state["pending_seek"] = None
-        frame_slider.max = max(1, len(state["frame_indices"]) - 1)
-        frame_slider.disabled = len(state["frame_indices"]) == 1
-        apply_cursor(0, sync_slider=True)
-        state["playing"] = False
-        update_indicator()
+        set_timeline(range(0, len(state["qpos"]), max(1, stride)), playing=False)
         edit_status.value = "Selection reset to the full motion."
 
     @export_button.on_click
@@ -348,78 +337,45 @@ def _run_mjviser(
             return
         edit_status.value = f"Saved {last - first + 1} frames to {output_path}"
 
-    def show_repair(path, candidate, original) -> None:
-        label = next(name for name, motion in motion_by_label.items() if motion.absolute() == path.absolute())
-        if candidate is None:
-            state["label"] = None
-            show_motion(label)
-            return
-        show_motion(label)
-        timestep = load_manifest(find_dataset_root(path)).timestep
-        state["qpos"] = candidate
-        state["playing"] = False
-        state["pending_seek"] = state["pending_source_seek"] = None
-        contact_highlights.load_motion(candidate, timestep)
-        comparison.set_motion(candidate, original, timestep, f"Repair input: {path}")
-        issues.load(candidate, original)
-        issues.requested = True
-        export_button.disabled = True
-        edit_status.value = "Repair preview: use Repair export to save this result."
-        update_indicator()
-        apply_cursor(state["cursor"], sync_slider=True)
-
-    show_motion(initial_label)
-    repair = RepairPanel(server, motion_by_label, lambda: state["label"], show_repair, synchronize=synchronized)
-    last_repair_poll = 0.
+    select_motion(initial_label, initial_clip)
+    del initial_clip
     print(f"[any4hdmi-view] {len(labels)} motions. Use the Motion dropdown, Previous, or Next.")
     print(f"[any4hdmi-view] mjviser server: http://localhost:{port}")
     print("[any4hdmi-view] Open the URL in a browser. Press Ctrl+C to quit.")
 
-    try:
-        while True:
-            # Viser callbacks run in worker threads. A clip and its comparison,
-            # indices and scan must change together between playback ticks.
-            with state_lock:
-                # Keep exact issue frames reachable even if --stride skipped them.
-                pending_source = state["pending_source_seek"]
-                if pending_source is not None:
-                    state["pending_source_seek"] = None
-                    indices = state["frame_indices"]
-                    cursor = bisect_left(indices, pending_source)
-                    if cursor == len(indices) or indices[cursor] != pending_source:
-                        indices.insert(cursor, pending_source)
-                    frame_slider.max = max(1, len(indices) - 1)
-                    apply_cursor(cursor, sync_slider=True)
-                    update_indicator()
+    while True:
+        # Viser callbacks run in worker threads. A clip and its comparison,
+        # indices and scan must change together between playback ticks.
+        with state_lock:
+            # Keep exact issue frames reachable even if --stride skipped them.
+            pending_source = state["pending_source_seek"]
+            if pending_source is not None:
+                state["pending_source_seek"] = None
+                indices = state["frame_indices"]
+                cursor = bisect_left(indices, pending_source)
+                if cursor == len(indices) or indices[cursor] != pending_source:
+                    indices.insert(cursor, pending_source)
+                frame_slider.max = max(1, len(indices) - 1)
+                apply_cursor(cursor)
+                update_indicator()
 
-                pending_seek = state["pending_seek"]
-                if pending_seek is not None:
-                    state["pending_seek"] = None
-                    apply_cursor(int(pending_seek), sync_slider=False)
-                    state["next_time"] = time.monotonic() + effective_frame_dt()
+            if state["playing"] and time.monotonic() >= state["next_time"]:
+                next_cursor = state["cursor"] + 1
+                if next_cursor >= len(state["frame_indices"]):
+                    if loop:
+                        next_cursor = 0
+                    else:
+                        next_cursor = len(state["frame_indices"]) - 1
+                        state["playing"] = False
+                        update_indicator()
+                apply_cursor(next_cursor)
+                state["next_time"] = time.monotonic() + effective_frame_dt()
 
-                if state["playing"] and time.monotonic() >= state["next_time"]:
-                    next_cursor = state["cursor"] + 1
-                    if next_cursor >= len(state["frame_indices"]):
-                        if loop:
-                            next_cursor = 0
-                        else:
-                            next_cursor = len(state["frame_indices"]) - 1
-                            state["playing"] = False
-                            update_indicator()
-                    apply_cursor(next_cursor, sync_slider=True)
-                    state["next_time"] = time.monotonic() + effective_frame_dt()
-
-                with server.atomic():
-                    contact_highlights.update()
-                    comparison.update(state["frame_indices"][state["cursor"]])
-                issues.advance()
-                if time.monotonic() - last_repair_poll >= .2:
-                    repair.poll()
-                    last_repair_poll = time.monotonic()
-            time.sleep(min(0.01, max(effective_frame_dt() / 4.0, 0.001)))
-    finally:
-        repair.close()
+            with server.atomic():
+                contact_highlights.update()
+                comparison.update(state["frame_indices"][state["cursor"]])
+            issues.advance()
+        time.sleep(min(0.01, max(effective_frame_dt() / 4.0, 0.001)))
 
 
 def main() -> None:
@@ -430,17 +386,21 @@ def main() -> None:
     motions = dataset_motions(dataset_root, manifest, motion_path)
     initial_label = initial_motion_label(motion_path, motions)
 
-    with temp_mjcf_with_floor(manifest.mjcf_path) as viewer_mjcf_path:
-        model = mujoco.MjModel.from_xml_path(str(viewer_mjcf_path))
+    config = None
+    if args.check_config is not None:
+        config = MotionCheckConfig.load(args.check_config)
+    else:
+        recorded = manifest.payload.get("source", {}).get("repair")
+        if isinstance(recorded, dict) and recorded.get("method") == "frax":
+            config = MotionCheckConfig(**{key: value for key, value in recorded.items() if key != "method"})
+    checks = None
+    if config is not None:
+        check_model = load_model(manifest.mjcf_path)
+        if qpos_names_from_model(check_model) != manifest.payload["qpos_names"]:
+            raise ValueError("Manifest qpos_names do not match the motion check model")
+        checks = prepare_g1_checks(check_model, config)
+    model = load_model(manifest.mjcf_path, with_floor=True)
     data = mujoco.MjData(model)
-    qpos = load_motion(dict(motions)[initial_label])
-    if qpos.shape[1] != model.nq:
-        raise ValueError(f"Motion qpos width {qpos.shape[1]} does not match model.nq={model.nq}")
-
-    frame_indices = list(_iter_frame_indices(int(qpos.shape[0]), args.start, args.end, args.stride))
-    if not frame_indices:
-        raise ValueError("No frames selected. Check --start/--end/--stride.")
-
     fps = float(args.fps) if args.fps is not None else 1.0 / manifest.timestep
     _run_mjviser(
         model,
@@ -454,6 +414,7 @@ def main() -> None:
         loop=args.loop,
         port=args.port,
         compare=resolve_input_paths(Path.cwd(), args.compare)[0] if args.compare else None,
+        checks=checks,
     )
 
 

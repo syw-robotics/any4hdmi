@@ -9,7 +9,7 @@ import mujoco
 import numpy as np
 import torch
 
-from any4hdmi.core.model import body_names_from_model, hinge_joint_info
+from any4hdmi.core.model import body_names_from_model, hinge_joint_info, load_model
 
 
 class FKRunner:
@@ -20,8 +20,9 @@ class FKRunner:
         device: str | torch.device | None = None,
         *,
         contact_nconmax: int | None = None,
+        with_floor: bool = False,
     ) -> None:
-        self.model = mujoco.MjModel.from_xml_path(str(mjcf_path))
+        self.model = load_model(mjcf_path, with_floor=with_floor)
         self.data = mujoco.MjData(self.model)
         self.body_names = body_names_from_model(self.model)
         self.joint_names, joint_qpos_addrs, joint_dof_addrs = hinge_joint_info(self.model)
@@ -242,8 +243,9 @@ class FKRunner:
 
         self._wp.copy(self._warp_data.qpos, self._wp.from_torch(qpos_work))
         self._wp.copy(self._warp_data.qvel, self._wp.from_torch(qvel_work))
-        self._mjw.fwd_position(self._warp_model, self._warp_data)
-        self._mjw.fwd_velocity(self._warp_model, self._warp_data)
+        self._mjw.kinematics(self._warp_model, self._warp_data)
+        self._mjw.com_pos(self._warp_model, self._warp_data)
+        self._mjw.com_vel(self._warp_model, self._warp_data)
         if synchronize and hasattr(self._wp, "synchronize"):
             self._wp.synchronize()
 
@@ -379,7 +381,7 @@ class FKRunner:
 
         self._wp.copy(self._warp_data.qpos, self._wp.from_torch(qpos_work))
         self._wp.copy(self._warp_data.qvel, self._wp.from_torch(qvel_work))
-        self._mjw.fwd_position(self._warp_model, self._warp_data)
+        self._mjw.kinematics(self._warp_model, self._warp_data)
         self._clear_warp_contacts()
         self._mjw.collision(self._warp_model, self._warp_data)
         if synchronize and hasattr(self._wp, "synchronize"):
