@@ -309,7 +309,8 @@ def _packed_interp_plan_torch(
 
     global_left = input_starts.index_select(0, clip_ids) + left_local
     global_right = input_starts.index_select(0, clip_ids) + right_local
-    return output_lengths, global_left, global_right, alpha
+    # Float32 time rounding can otherwise extrapolate past the last verified pose.
+    return output_lengths, global_left, global_right, alpha.clamp_max(1.)
 
 
 def _packed_slerp_by_indices_torch(

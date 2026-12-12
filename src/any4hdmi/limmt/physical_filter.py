@@ -12,7 +12,6 @@ import mujoco
 import numpy as np
 import torch
 import tyro
-from mjhub import temp_mjcf_with_floor
 from tqdm import tqdm
 
 from any4hdmi.core.format import load_manifest
@@ -249,13 +248,13 @@ def run_filter(args: PhysicalFilterArgs) -> dict[str, Any]:
         contact_nconmax=int(args.contact_nconmax),
     )
     weights = PhysicalScoreWeights()
-    with temp_mjcf_with_floor(scoring_mjcf_path) as scoring_mjcf_with_floor_path:
-        runner = FKRunner(
-            mjcf_path=scoring_mjcf_with_floor_path,
-            batch_size=config.fk_batch_size,
-            device=args.device,
-            contact_nconmax=config.contact_nconmax,
-        )
+    runner = FKRunner(
+        mjcf_path=scoring_mjcf_path,
+        batch_size=config.fk_batch_size,
+        device=args.device,
+        contact_nconmax=config.contact_nconmax,
+        with_floor=True,
+    )
     if runner.model.nq != len(manifest.payload["qpos_names"]):
         raise ValueError(
             f"Floor-augmented scoring model nq={runner.model.nq} does not match manifest qpos width "

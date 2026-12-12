@@ -44,8 +44,8 @@ motions with `S_phy >= 90`.
 
 Local environment checks show:
 
-- `mjhub.temp_mjcf_with_floor(mjcf_path)` exists and is already used by
-  `src/any4hdmi/scripts/viewer.py`.
+- The viewer and physical filter add the mjhub floor scene through
+  `any4hdmi.core.model.load_model(mjcf_path, with_floor=True)`.
 - `mujoco_warp.make_data(mjm, nworld, nconmax=...)` supports an explicit
   contact buffer.
 - `mujoco_warp` exposes `fwd_position`, `fwd_velocity`, `collision`, and
@@ -152,8 +152,6 @@ Required before trusting the output:
 
 - Contact buffer saturation can silently undercount collisions if `nconmax` is
   too small.
-- Floor insertion may fail for MJCFs without an `<asset>` or `<worldbody>` block,
-  because `mjhub.temp_mjcf_with_floor` expects both.
 - Warp contact fields are flattened by world id; implementation must group by
   `contact.worldid` and ignore inactive entries (`dim == 0` or invalid slots).
 - Official LIMMT weights and documentation are not perfectly consistent, so the

@@ -3,17 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import mujoco
-
-try:
-    from mjhub import resolve_asset_reference as _resolve_asset_reference
-except ImportError:
-    from mjhub import resolve_mjcf_reference as _resolve_asset_reference
-
+from mjhub import resolve_mjcf_reference
 
 DEFAULT_BASE_JOINT_NAME = "floating_base_joint"
 DEFAULT_MJCF_REPO_ID = "elijahgalahad/g1_xmls"
 DEFAULT_MJCF_PATH = "g1-mode_13_15.xml"
 DEFAULT_MJCF_REVISION = "main"
+BUNDLED_MJCF_REVISION = "dfa690ab283816a180f66ce892541ad99bf81d7d"
+BUNDLED_MJCF_DIR = Path(__file__).resolve().parents[1] / "assets" / "g1"
 MjcfInput = str | Path
 
 
@@ -30,7 +27,21 @@ def resolve_mjcf_path(mjcf: MjcfInput, *, dataset_root: str | Path | None = None
     normalized = normalize_mjcf_reference(mjcf, dataset_root=dataset_root)
     if isinstance(normalized, Path):
         return normalized
-    return _resolve_asset_reference(normalized)
+    parts = normalized.removeprefix("hf://").split("/", 2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(f"Expected hf://<namespace>/<repo>[@revision]/<path>, got {normalized!r}")
+    namespace, repo_revision, filename = parts
+    path = Path(filename)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"MJCF path must stay within the model repository: {filename!r}")
+
+    # Legacy G1 manifests use main as an identifier for the bundled snapshot.
+    repo, _, revision = repo_revision.partition("@")
+    if f"{namespace}/{repo}" == DEFAULT_MJCF_REPO_ID and revision in ("", DEFAULT_MJCF_REVISION, BUNDLED_MJCF_REVISION):
+        bundled = BUNDLED_MJCF_DIR / path
+        if path.parent == Path(".") and path.suffix == ".xml" and bundled.is_file():
+            return bundled
+    return resolve_mjcf_reference(normalized)
 
 
 def normalize_mjcf_reference(
@@ -54,7 +65,7 @@ def qpos_names_from_model(
     names: list[str] = []
     for joint_id in range(model.njnt):
         joint_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
-        joint_type = model.jnt_type[joint_id]
+        joint_type = int(model.jnt_type[joint_id])
         if joint_type == mujoco.mjtJoint.mjJNT_FREE:
             if joint_name == base_joint_name:
                 names.extend(

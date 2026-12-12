@@ -1,6 +1,6 @@
 # Motion Viewer
 
-[Back to README](../README.md) · [Ground penetration correction](grounding.md)
+[Back to README](../README.md) · [G1 pose correction](repair.md)
 
 ## Open and play motions
 
@@ -43,10 +43,11 @@ uv run any4hdmi-view --motion hf://elijahgalahad/any4hdmi-lafan@main/motions/dan
 ```
 
 Hugging Face inputs use a cached dataset repository snapshot; specifying one motion
-does not restrict the download to that file. The MJCF reference in the manifest may
-also need to be downloaded. Open the Viser URL printed by the command (default:
+does not restrict the download to that file. G1 model XML and meshes are bundled
+with any4hdmi and loaded locally. For other `hf://` model references, `mjhub`
+resolves the model from its Hugging Face snapshot. Open the Viser URL printed by the command (default:
 `http://localhost:8080`). Use the **Motion** dropdown or **Previous / Next** to switch
-clips. With `--headless`, only the initial clip is checked and no GUI is started.
+clips.
 
 Press **Space** to pause/resume playback, or drag **Frame** to seek and pause.
 **Speed** ranges from 0.5× to 3.0× in steps of 0.5×.
@@ -55,6 +56,19 @@ In the **Robot** panel, toggle **Visual** and **Collision** independently. Colli
 geometry is shown in translucent green, using the MJCF's `contype` / `conaffinity`
 flags rather than vendor-specific geom groups. Visual is shown by default; models
 with only collision geometry show Collision by default. The ground stays visible.
+**Appearance** defaults to **Ghost**, a translucent blue rendering. **Ghost color**
+and **Ghost opacity** also apply to **Convex hull**, which wraps the rendered meshes
+of each link in convex surfaces. For models with only collision geometry, select
+**Collision** to see the hulls. Choose **Texture** for the original visual materials.
+Appearance applies to the current and comparison robots. Contact highlights retain
+the selected visual opacity.
+
+Live reference previews can reuse `any4hdmi.scripts.viewer.scene.create_motion_scene`
+and `any4hdmi.scripts.viewer.contacts.ContactHighlights(..., live=True)` with their
+own MuJoCo model/data. Live mode labels yellow highlights **Feet near ground**
+(within 5 mm); it does not infer stable support from a single pose. Call
+`mujoco.mj_forward`, update the scene, and update highlights for each pose without
+stepping physics. Viewer imports do not load the dataset training dependencies.
 
 In **Contacts**, enable **Stable foot support** to color inferred supporting feet
 yellow. Fixed sole samples near the heel and forefoot must stay near the floor
@@ -94,23 +108,35 @@ number to use for trimming.
 
 ## Locate problem frames
 
-Expand **Problem frames** and click **Scan current clip** to locate ground
-penetration deeper than 1 mm and self collisions. The scan checks every source
-frame, including those skipped by `--stride`, and runs incrementally so the viewer
-stays responsive. **Penetration scan links** selects the scan's ground scope; changing it
-clears the scan so you can rescan. Self collisions always use the whole robot.
+Expand **Problem frames** and click **Scan current clip**. FRAX output datasets
+use the motion check settings recorded in their manifest. Use the shared motion
+config to check another G1 dataset or override recorded settings.
+
+```bash
+uv run any4hdmi-view --motion output/lafan --check-config configs/frax_repair.json
+```
+
+The configured scan uses the same whole-robot ground and self clearances, joint
+limits, speed and acceleration checks as FRAX repair. It uses the manifest's
+timestep and checks stored frames, quarter intervals and the configured training
+rate (default 50 Hz). Between-frame failures are
+listed on both neighboring frames, and **Frame issues** shows the fractional frame
+number. Repair-against-source metrics such as support drift are in `repair_report.json`.
+
+The basic scan without a check configuration finds ground penetration deeper than
+1 mm and self collisions. **Penetration scan links** selects the ground scope for
+this scan. Both scans include frames skipped by `--stride` and run incrementally.
 Choose **Issue type** and **Issue source** (Current or Original), then use
 **Previous issue**, **Next issue**, or **Issue interval** to pause and seek both
 copies to an exact source frame. Navigation groups consecutive issue frames and
 wraps at the ends, within the current playback/trim bounds. A skipped issue frame
-is inserted into the playback sequence when selected. The two timeline strips
-show full-clip ground penetration (yellow) and self collision (red); the white
-marker is the current source frame. **Frame issues** lists affected links and
-penetration depth. Switching clips discards that clip's scan.
+is inserted into the playback sequence when selected. The timeline shows ground
+issues in yellow, self-collision issues in red, and configured joint issues in blue.
+The white marker is the current source frame. Switching clips discards that clip's scan.
 
 ## Compare original and corrected motions
 
-Opening a dataset produced by `any4hdmi-ground` automatically finds its original
+Opening a dataset produced by `any4hdmi-frax repair` automatically finds its original
 dataset through `manifest.json`. Enable/disable the reference with **Comparison →
 Show original**. Both robots share playback, pause, seeking, speed, and the source
 frame number. The reference is labelled **Original** and shifted 1.4 metres along

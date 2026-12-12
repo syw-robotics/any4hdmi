@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "any4hdmi-frax"
+version = "0.1.0"
+description = "Trajectory optimization for any4hdmi Unitree G1 datasets"
+requires-python = ">=3.11"
+dependencies = [
+    "any4hdmi>=0.1.0",
+    "mujoco>=3.6",
+    "scipy>=1.14",
+    "elastiqp>=0.2.1",
+    "threadpoolctl",
+]
+
+[project.scripts]
+any4hdmi-frax = "any4hdmi_frax.cli:main"
+
+[tool.uv.sources]
+any4hdmi = { path = "../..", editable = true }
+
+[tool.setuptools]
+packages = ["any4hdmi_frax"]
+package-dir = {any4hdmi_frax = "."}
+include-package-data = false

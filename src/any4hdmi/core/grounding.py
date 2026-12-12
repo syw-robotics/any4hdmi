@@ -50,7 +50,7 @@ def _foot_geom_ids(model: mujoco.MjModel, foot_bodies: tuple[str, ...]) -> list[
 
 
 def _geom_min_z(model: mujoco.MjModel, data: mujoco.MjData, geom_id: int) -> float:
-    kind = model.geom_type[geom_id]
+    kind = int(model.geom_type[geom_id])
     size = model.geom_size[geom_id]
     # World Z projected onto the geom's local axes; mesh vertices are already
     # compiled/scaled into the geom frame by MuJoCo.

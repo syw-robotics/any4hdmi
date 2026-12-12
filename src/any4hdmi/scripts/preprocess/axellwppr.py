@@ -87,7 +87,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--mjcf",
         default=DEFAULT_MJCF,
-        help="Local MJCF/XML path or hf:// reference.",
+        help="Local MJCF path or hf://<namespace>/<repo>[@revision]/<path> model reference.",
     )
     return parser.parse_args()
 

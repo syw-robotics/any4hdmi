@@ -10,12 +10,16 @@ requires-python = ">=3.10"
 dependencies = [
     "huggingface_hub",
     "matplotlib",
-    "mjhub @ git+https://github.com/EGalahad/mjhub.git@main",
-    "mjviser",
-    "mujoco",
+    "mjhub @ git+https://github.com/EGalahad/mjhub.git@40aff4e13c6c0c04ce457ec0be706c63ca134429",
+    "mjviser<0.0.17; python_version < '3.14'",
+    "mjviser>=0.0.17; python_version >= '3.14'",
+    "mujoco<4; python_version < '3.14'",
+    "mujoco>=4.0.1; python_version >= '3.14'",
     "numpy",
     "pandas",
+    "pyyaml",
     "scikit-learn",
+    "scipy",
     "tensordict",
     "torch",
     "tqdm",
@@ -25,17 +29,16 @@ dependencies = [
 
 [project.optional-dependencies]
 warp = [
-    "mujoco-warp>=3.5.0.2",
+    "mujoco-warp>=3.5.0.2,<4; python_version < '3.14'",
+    "mujoco-warp>=4.0.1; python_version >= '3.14'",
     "warp-lang",
 ]
 
 [project.scripts]
 any4hdmi-view = "any4hdmi.scripts.viewer:main"
-any4hdmi-ground = "any4hdmi.scripts.ground:main"
 any4hdmi-convert-lafan = "any4hdmi.scripts.preprocess.lafan:main"
 any4hdmi-convert-sonic = "any4hdmi.scripts.preprocess.sonic:main"
 any4hdmi-convert-axellwppr = "any4hdmi.scripts.preprocess.axellwppr:main"
-any4hdmi-filter-dataset = "any4hdmi.scripts.filter:main"
 any4hdmi-upload = "any4hdmi.scripts.upload:main"
 any4hdmi-limmt-score = "any4hdmi.limmt.physical_filter:main"
 any4hdmi-limmt-train-hme = "any4hdmi.limmt.hme.train:main"
@@ -48,3 +51,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["any4hdmi", "any4hdmi.*"]
+
+[tool.setuptools.package-data]
+any4hdmi = ["core/frax_repair.json", "assets/g1/*.xml", "assets/g1/*.json", "assets/g1/*.md", "assets/g1/meshes/*.STL"]
